@@ -10,27 +10,21 @@ import keyring
 from cryptography.hazmat.primitives import serialization
 from fido2 import cose, cbor
 from fido2 import ctap
-from fido2 import ctap2
 from fido2 import hid
-from fido2 import webauthn
-from fido2.attestation import PackedAttestation
 from fido2.ctap import CtapError
-from fido2.ctap2 import AssertionResponse, AttestationResponse, Info
+from fido2.ctap2 import AssertionResponse, AttestationResponse, Ctap2, Info
+from fido2.ctap2.pin import PinProtocolV2
 from fido2.webauthn import (
     Aaguid,
     AttestedCredentialData,
     AuthenticatorData,
     PublicKeyCredentialDescriptor,
-    PublicKeyCredentialType,
-    PublicKeyCredentialUserEntity,
-    AuthenticatorTransport,
 )
 from keyring.backends.fail import Keyring as FailKeyring
 
 from ctap_keyring_device.ctap_credential_maker import CtapCredentialMaker
 from ctap_keyring_device.ctap_private_key_wrapper import CtapPrivateKeyWrapper
 from ctap_keyring_device.ctap_strucs import (
-    CtapOptions,
     CtapGetNextAssertionContext,
     CtapMakeCredentialRequest,
     Credential,
@@ -68,9 +62,9 @@ class CtapKeyringDevice(ctap.CtapDevice):
     - CREDENTIAL_MGMT (0x41)
     """
 
-    SUPPORTED_CTAP_VERSIONS = ['FIDO_2_0']
+    SUPPORTED_CTAP_VERSIONS = ["FIDO_2_0"]
     MAX_MSG_SIZE = 1 << 20
-    AAGUID = Aaguid(b'pasten-ctap-1337')
+    AAGUID = Aaguid(b"pasten-ctap-1337")
 
     def __init__(self):
         self._ctap2_cmd_to_handler = {
@@ -85,16 +79,19 @@ class CtapKeyringDevice(ctap.CtapDevice):
             extensions=[],
             aaguid=self.AAGUID,
             options={
-                'plat': True,
-                'rk': True,
-                'up': True,
-                'uv': True,
-                'clientPin': True,
+                "plat": True,
+                "rk": True,
+                "up": True,
+                "uv": True,
+                "clientPin": True,
             },
             pin_uv_protocols=[PinProtocolV2.VERSION],
             max_msg_size=self.MAX_MSG_SIZE,
-            transports=[AuthenticatorTransport.INTERNAL],
-            algorithms=cose.CoseKey.supported_algorithms(),
+            transports=["internal"],
+            algorithms=[
+                {"alg": alg, "type": "public-key"}
+                for alg in cose.CoseKey.supported_algorithms()
+            ],
         )
 
         self._next_assertions_ctx: Optional[CtapGetNextAssertionContext] = None
@@ -139,7 +136,7 @@ class CtapKeyringDevice(ctap.CtapDevice):
         if not data:
             raise CtapError(CtapError.ERR.INVALID_PARAMETER)
 
-        ctap2_cmd = int.from_bytes(data[:1], 'big')
+        ctap2_cmd = int.from_bytes(data[:1], "big")
         handler = self._ctap2_cmd_to_handler.get(ctap2_cmd)
         if not handler:
             raise CtapError(CtapError.ERR.INVALID_COMMAND)
@@ -161,7 +158,7 @@ class CtapKeyringDevice(ctap.CtapDevice):
 
     @staticmethod
     def _wrap_err_code(err: CtapError.ERR) -> bytes:
-        return err.to_bytes(1, 'big')
+        return err.to_bytes(1, "big")
 
     def get_info(self) -> Info:
         return self._info
@@ -189,11 +186,9 @@ class CtapKeyringDevice(ctap.CtapDevice):
             authenticator_data, request.client_data_hash, cred.private_key
         )
 
-        attestation_statement = {'alg': cred.algorithm, 'sig': signature}
+        attestation_statement = {"alg": cred.algorithm, "sig": signature}
         return AttestationResponse(
-            fmt='packed',
-            auth_data=authenticator_data,
-            att_stmt=attestation_statement
+            fmt="packed", auth_data=authenticator_data, att_stmt=attestation_statement
         )
 
     @classmethod
@@ -243,14 +238,14 @@ class CtapKeyringDevice(ctap.CtapDevice):
         if attested_credential_data:
             flags |= 1 << 6  # Attested credential data included
 
-        rp_id_hash = sha256(rp_id.encode('utf-8')).digest()
+        rp_id_hash = sha256(rp_id.encode("utf-8")).digest()
         sig_counter = self._get_timestamp_signature_counter()
         return AuthenticatorData(
             rp_id_hash=rp_id_hash,
             flags=flags,
             counter=sig_counter,
             credential_data=attested_credential_data,
-            extensions=None
+            extensions=None,
         )
 
     @staticmethod
@@ -297,7 +292,9 @@ class CtapKeyringDevice(ctap.CtapDevice):
             auth_data=authenticator_data,
             signature=signature,
             user=credential.user,
-            number_of_credentials=len(self._next_assertions_ctx.credentials) + 1 if self._next_assertions_ctx else 1
+            number_of_credentials=len(self._next_assertions_ctx.credentials) + 1
+            if self._next_assertions_ctx
+            else 1,
         )
 
     def get_next_assertion(self) -> AssertionResponse:
@@ -311,8 +308,8 @@ class CtapKeyringDevice(ctap.CtapDevice):
         )
 
         return self._get_assertion(
-            CtapGetAssertionRequest(rp_id=rp_id, client_data_hash=b'', allow_list=[]),
-            credentials[0]
+            CtapGetAssertionRequest(rp_id=rp_id, client_data_hash=b"", allow_list=[]),
+            credentials[0],
         )
 
     @classmethod
@@ -342,7 +339,7 @@ class CtapKeyringDevice(ctap.CtapDevice):
 
                 decoded_password = base64.b64decode(encoded_password)
 
-                alg = int.from_bytes(decoded_password[:2], 'big', signed=True)
+                alg = int.from_bytes(decoded_password[:2], "big", signed=True)
                 cose_key_cls = cose.CoseKey.for_alg(alg)
                 if cose_key_cls == cose.UnsupportedKey:
                     continue
@@ -363,7 +360,7 @@ class CtapKeyringDevice(ctap.CtapDevice):
 
     @classmethod
     def get_service_name(cls, rp_id: str) -> str:
-        return '{rp_id}-webauthn'.format(rp_id=rp_id)
+        return "{rp_id}-webauthn".format(rp_id=rp_id)
 
     def _verify_user(self, rp_id: str):
         verified = self._user_verifier.verify_user(rp_id)

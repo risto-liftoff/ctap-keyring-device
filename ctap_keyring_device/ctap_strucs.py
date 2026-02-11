@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
 import base64
-from timeit import default_timer as timer
 from typing import List
 
 from cryptography.hazmat.primitives import serialization
 from fido2 import cose
-from fido2.ctap import CtapError
 from fido2.webauthn import (
     PublicKeyCredentialRpEntity,
     PublicKeyCredentialUserEntity,
@@ -16,12 +14,22 @@ from fido2.webauthn import (
 from ctap_keyring_device.ctap_private_key_wrapper import CtapPrivateKeyWrapper
 
 
+def _deserialize_list(cls, items):
+    """Deserialize a list of WebAuthn types using from_dict().
+
+    Replaces the removed _deserialize_list private method from fido2 < 1.2.
+    """
+    if not items:
+        return []
+    return [cls.from_dict(item) if isinstance(item, dict) else item for item in items]
+
+
 class CtapOptions:
-    PLATFORM_DEVICE = 'plat'
-    RESIDENT_KEY = 'rk'
-    CLIENT_PIN = 'clientPin'
-    USER_PRESENCE = 'up'
-    USER_VERIFICATION = 'uv'
+    PLATFORM_DEVICE = "plat"
+    RESIDENT_KEY = "rk"
+    CLIENT_PIN = "clientPin"
+    USER_PRESENCE = "up"
+    USER_VERIFICATION = "uv"
 
 
 class Credential:
@@ -52,6 +60,19 @@ class Credential:
         return self.id[16:]
 
     @property
+    def public_key_credential_descriptor(self) -> PublicKeyCredentialDescriptor:
+        from fido2.webauthn import PublicKeyCredentialType
+
+        return PublicKeyCredentialDescriptor(
+            type=PublicKeyCredentialType.PUBLIC_KEY,
+            id=self.id,
+        )
+
+    @property
+    def user(self):
+        return {"id": self.id[:16], "displayName": self.user_id}
+
+    @property
     def encoded(self) -> str:
         if self._encoded:
             return self._encoded
@@ -64,9 +85,9 @@ class Credential:
             ),
         )
 
-        alg = int(self.algorithm).to_bytes(2, 'big', signed=True)
+        alg = int(self.algorithm).to_bytes(2, "big", signed=True)
 
-        self._encoded = str(base64.b64encode(alg + key_bytes), 'utf-8')
+        self._encoded = str(base64.b64encode(alg + key_bytes), "utf-8")
         return self._encoded
 
 
@@ -124,11 +145,13 @@ class CtapMakeCredentialRequest:
             user=PublicKeyCredentialUserEntity.from_dict(
                 make_credential_request.get(cls.USER_KEY),
             ),
-            public_key_credential_params=PublicKeyCredentialParameters._deserialize_list(
-                make_credential_request.get(cls.PUBLIC_KEY_CREDENTIAL_PARAMS_KEY)
+            public_key_credential_params=_deserialize_list(
+                PublicKeyCredentialParameters,
+                make_credential_request.get(cls.PUBLIC_KEY_CREDENTIAL_PARAMS_KEY),
             ),
-            exclude_list=PublicKeyCredentialDescriptor._deserialize_list(
-                make_credential_request.get(cls.EXCLUDE_LIST_KEY)
+            exclude_list=_deserialize_list(
+                PublicKeyCredentialDescriptor,
+                make_credential_request.get(cls.EXCLUDE_LIST_KEY),
             ),
             extensions=make_credential_request.get(cls.EXTENSIONS_KEY),
             options=make_credential_request.get(cls.OPTIONS_KEY),
@@ -177,8 +200,8 @@ class CtapGetAssertionRequest:
         return CtapGetAssertionRequest(
             rp_id=get_assertion_req.get(cls.RP_ID_KEY),
             client_data_hash=get_assertion_req.get(cls.CLIENT_DATA_HASH_KEY),
-            allow_list=PublicKeyCredentialDescriptor._deserialize_list(
-                get_assertion_req.get(cls.ALLOW_LIST_KEY)
+            allow_list=_deserialize_list(
+                PublicKeyCredentialDescriptor, get_assertion_req.get(cls.ALLOW_LIST_KEY)
             ),
             extensions=get_assertion_req.get(cls.EXTENSIONS_KEY),
             options=get_assertion_req.get(cls.OPTIONS_KEY),
@@ -193,29 +216,6 @@ class CtapGetNextAssertionContext:
     when multiple credentials are matched
     """
 
-    TIMEOUT_SECONDS = 30
-
-    def __init__(
-        self,
-        request: CtapGetAssertionRequest,
-        creds: List[Credential],
-        cred_counter: int,
-    ):
-        self.request = request
-        self.creds = creds
-        self.cred_counter = cred_counter
-
-        self.timer = timer()
-
-    def get_next_cred(self) -> Credential:
-        if self.cred_counter >= len(self.creds):
-            raise CtapError(CtapError.ERR.NOT_ALLOWED)
-
-        if timer() - self.timer > self.TIMEOUT_SECONDS:
-            raise CtapError(CtapError.ERR.NOT_ALLOWED)
-
-        try:
-            return self.creds[self.cred_counter]
-        finally:
-            self.timer = timer()
-            self.cred_counter += 1
+    def __init__(self, credentials: List[Credential], rp_id: str):
+        self.credentials = credentials
+        self.rp_id = rp_id
